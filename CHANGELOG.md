@@ -16,6 +16,11 @@ al commit que entregó cada paso.
 
 ## [Sin publicar]
 
+## [0.157.1] — 2026-11-29 · Hacia la puesta en marcha
+
+### Corregido
+- **Tasa automática del BCV:** el 19 de noviembre el BCV renovó su certificado TLS cambiando de intermedio (`DV R36` → `OV R36`) sin enviarlo en la cadena, por lo que Node rechazaba la conexión y las tasas quedaban retenidas por venir solo de DolarApi. Se añade el intermedio público `Sectigo Public Server Authentication CA OV R36`, se registra el código TLS real en caso de error y se añade resolución segura por AIA verificada criptográficamente contra las raíces de confianza de Node para resistir futuras renovaciones sin relajar TLS.
+
 ## [0.157.0] — 2026-11-18 · Hacia la puesta en marcha
 
 M-42: «Más tiempo» suma paquetes enteros bajo «Por bloques».

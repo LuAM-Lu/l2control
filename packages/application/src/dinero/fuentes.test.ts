@@ -4,7 +4,8 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { analizarBcv, analizarDolarApi } from "./fuentes.ts";
+import { analizarBcv, analizarDolarApi, extraerUrlsAia, verificarIntermedioContraRaices } from "./fuentes.ts";
+import { SECTIGO_DV_R36, SECTIGO_OV_R36 } from "./certificado-bcv.ts";
 
 const BCV = `
 <div id="dolar" class="col-sm-12 col-xs-12 ">
@@ -48,4 +49,26 @@ test("una fuente que publica cero o basura no da una tasa", () => {
   assert.equal(analizarBcv(BCV.replace("857,00580000", "0,00")).ok, false);
   assert.equal(analizarDolarApi(DOLARAPI.replace("855.6625", "0")).ok, false);
   assert.equal(analizarDolarApi(`{"promedio":"mucho","fechaActualizacion":"2026-09-25T00:00:00-04:00"}`).ok, false);
+});
+
+test("AIA: extrae solo URLs http/https públicas e ignora locales o IPs", () => {
+  const info = [
+    "CA Issuers - URI:http://crt.sectigo.com/SectigoPublicServerAuthenticationCAOVR36.crt",
+    "CA Issuers - URI:http://127.0.0.1/falso.crt",
+    "CA Issuers - URI:http://localhost/falso.crt",
+    "CA Issuers - URI:file:///etc/passwd",
+    "OCSP - URI:http://ocsp.sectigo.com",
+  ].join("\n");
+  assert.deepEqual(extraerUrlsAia(info), ["http://crt.sectigo.com/SectigoPublicServerAuthenticationCAOVR36.crt"]);
+  assert.deepEqual(extraerUrlsAia(undefined), []);
+});
+
+test("intermedios AIA: acepta OV R36 y DV R36 firmados por una raíz de Node y rechaza basura o fuera de fecha", () => {
+  const enFecha = Date.parse("2026-11-29T00:00:00Z");
+  assert.ok(verificarIntermedioContraRaices(SECTIGO_OV_R36, undefined, enFecha));
+  assert.ok(verificarIntermedioContraRaices(SECTIGO_DV_R36, undefined, enFecha));
+  // Sin raíces confiables (o con certificado vencido / basura): fail-closed.
+  assert.equal(verificarIntermedioContraRaices(SECTIGO_OV_R36, [], enFecha), null);
+  assert.equal(verificarIntermedioContraRaices(SECTIGO_OV_R36, undefined, Date.parse("2040-01-01T00:00:00Z")), null);
+  assert.equal(verificarIntermedioContraRaices("no es un certificado", undefined, enFecha), null);
 });
