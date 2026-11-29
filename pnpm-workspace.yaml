@@ -38,6 +38,8 @@ overrides:
   'source-map-js@<1.2.2': '^1.2.2'
   # Lo usa Next para las imágenes: GHSA-wq5f-xc86-pv6w.
   'sharp@<0.35.5': '^0.35.5'
+  # Lo trae @prisma/config (herramienta de Prisma): GHSA-7589-6fvf-x4pw.
+  'effect@<3.22.1': '^3.22.1'
 auditConfig:
   ignoreGhsas:
     # deepmerge-ts 7.1.5 lo fija @prisma/config (la herramienta de Prisma, también en la imagen de migrar). El
