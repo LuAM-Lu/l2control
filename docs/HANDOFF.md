@@ -7,14 +7,13 @@ trabajó. Cada persona toca solo la suya (por su `git config user.name`); el est
 
 ## LuAMi
 
-*2026-11-18 · v0.157.0 en `main` y publicada (el VPS en 0.157.0) · Next 16.4.5 + M-42 (B4-23) entregados; nada reclamado salvo B8-4*
+*2026-11-29 · v0.157.1 en `main` y publicada (el VPS en 0.157.1) · Tasa automática del BCV corregida (OV R36 + AIA verificado); nada reclamado salvo B8-4*
 
 ```text
-v0.156.2 (seguridad): Next.js 16.3.8 → 16.4.5 y retiradas las 3 excepciones de auditConfig en pnpm-workspace.yaml.
-v0.157.0 (M-42 / B4-23): «Más tiempo» en «Por bloques» suma paquetes fijos enteros a su precio (30 min + 30 min = $ 6)
-  hasta el fin de la gracia; en cuenta abierta, si ya superó su paquete inicial (+ gracia), porUso no rebaja a $ 5;
-  en «Con tope» sigue subiendo por diferencia. Avisos, ficha, RecargarTiempo, Tarifas y Ayuda actualizados. Sin migración.
-Publicado en tanda con la etiqueta v0.157.0 en el VPS (salud en verde).
+v0.157.1 (corrección): el 19-nov el BCV renovó su certificado TLS a «Sectigo Public Server Authentication CA OV R36»
+  sin enviar el intermedio en la cadena; se añade SECTIGO_OV_R36, se registra el código TLS real en caso de error y se
+  añade resolución automática de intermedios por AIA verificada contra las raíces de Node (amenaza T6). Sin migración.
+Publicado con la etiqueta v0.157.1 en el VPS (salud y sincronización de tasa del BCV en verde).
 Siguiente: B8-4, la 1.0.0 (MAESTRO §3).
 ```
 

@@ -13,10 +13,11 @@
  *
  * El análisis del texto está separado de la descarga para probarlo sin internet.
  */
+import { X509Certificate } from "node:crypto";
 import { get } from "node:https";
-import { rootCertificates } from "node:tls";
+import { connect as tlsConnect, rootCertificates } from "node:tls";
 import { RateValueSchema } from "@l2/contracts";
-import { SECTIGO_DV_R36 } from "./certificado-bcv.ts";
+import { INTERMEDIOS_BCV } from "./certificado-bcv.ts";
 
 export type NombreDeFuente = "BCV" | "DOLARAPI";
 
@@ -104,16 +105,139 @@ async function descargar(url: string, fuente: NombreDeFuente): Promise<{ ok: tru
   }
 }
 
+/** Códigos TLS que indican cadena incompleta del servidor (falta un intermedio, no falsificación). */
+const ERRORES_CADENA_INCOMPLETA = new Set(["UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "UNABLE_TO_GET_ISSUER_CERT"]);
+/** Intermedios AIA ya verificados contra las raíces de Node durante la vida del proceso. */
+const intermediosAia: string[] = [];
+const MAX_CERT_BYTES = 16_384;
+const ESPERA_AIA_MS = 6_000;
+
+/** Raíces de Node analizadas una sola vez para verificar intermedios AIA (amenaza T6). */
+let raicesNode: readonly X509Certificate[] | null = null;
+function raicesConfiables(): readonly X509Certificate[] {
+  if (!raicesNode) {
+    raicesNode = rootCertificates.flatMap((pem) => {
+      try {
+        return [new X509Certificate(pem)];
+      } catch {
+        return [];
+      }
+    });
+  }
+  return raicesNode;
+}
+
 /**
- * Descarga de la web del BCV con su intermediario añadido a las raíces (ver `certificado-bcv.ts`).
- * La verificación TLS sigue entera: solo se completa la cadena que el servidor manda incompleta.
+ * Extrae las URLs `CA Issuers - URI:...` del campo `Authority Information Access` de un certificado.
+ * Solo acepta URLs `http:` o `https:` hacia dominios públicos (nunca localhost ni IPs privadas).
  */
-function descargarBcv(): Promise<{ ok: true; texto: string } | { ok: false; error: string }> {
+export function extraerUrlsAia(infoAccess: string | undefined): string[] {
+  if (!infoAccess) return [];
+  const urls: string[] = [];
+  for (const m of infoAccess.matchAll(/CA Issuers\s*-\s*URI:(https?:\/\/[^\s\r\n]+)/gi)) {
+    const raw = m[1]?.trim();
+    if (!raw) continue;
+    try {
+      const u = new URL(raw);
+      const h = u.hostname.toLowerCase();
+      if (u.protocol !== "http:" && u.protocol !== "https:") continue;
+      if (h === "localhost" || h.endsWith(".local") || /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(":")) continue;
+      urls.push(u.href);
+    } catch {
+      // URL mal formada: ignorar.
+    }
+  }
+  return urls;
+}
+
+/**
+ * Verifica que un certificado intermedio descargado por AIA (DER o PEM) sea realmente una CA vigente
+ * y esté **firmado criptográficamente por una raíz de confianza de Node** (amenaza T6: fail-closed).
+ * Devuelve el PEM verificado o `null` si no cumple todas las condiciones.
+ */
+export function verificarIntermedioContraRaices(
+  datos: Buffer | string,
+  raices: readonly X509Certificate[] = raicesConfiables(),
+  ahora: number = Date.now(),
+): string | null {
+  let cert: X509Certificate;
+  try {
+    cert = new X509Certificate(datos);
+  } catch {
+    return null;
+  }
+  if (!cert.ca) return null;
+  const desde = Date.parse(cert.validFrom);
+  const hasta = Date.parse(cert.validTo);
+  if (!Number.isFinite(desde) || !Number.isFinite(hasta) || ahora < desde || ahora > hasta) return null;
+  const firmadoPorRaiz = raices.some((raiz) => {
+    try {
+      return cert.checkIssued(raiz) && cert.verify(raiz.publicKey);
+    } catch {
+      return false;
+    }
+  });
+  return firmadoPorRaiz ? cert.toString() : null;
+}
+
+/** Lee SOLO el certificado hoja del servidor para extraer sus URLs AIA (sin enviar HTTP ni confiar en él). */
+function leerAiaDelServidor(url: string): Promise<string[]> {
+  return new Promise((resolver) => {
+    const { hostname, port } = new URL(url);
+    const socket = tlsConnect(
+      { host: hostname, port: Number(port) || 443, servername: hostname, rejectUnauthorized: false, timeout: ESPERA_AIA_MS },
+      () => {
+        const hoja = socket.getPeerCertificate(false);
+        const info = typeof hoja?.infoAccess === "object" && hoja.infoAccess ? Object.entries(hoja.infoAccess).map(([k, v]) => `${k}:${(v ?? []).join(",")}`).join("\n") : undefined;
+        let urls = extraerUrlsAia(info);
+        if (urls.length === 0 && hoja?.raw) {
+          try {
+            urls = extraerUrlsAia(new X509Certificate(hoja.raw).infoAccess);
+          } catch {
+            // ignorar
+          }
+        }
+        socket.destroy();
+        resolver(urls);
+      },
+    );
+    socket.on("timeout", () => {
+      socket.destroy();
+      resolver([]);
+    });
+    socket.on("error", () => resolver([]));
+  });
+}
+
+/**
+ * Si el BCV renueva su certificado con otro intermedio y no lo envía en su cadena, descarga el intermedio
+ * desde su AIA y lo acepta SOLO si está firmado por una raíz de confianza de Node (amenaza T6).
+ */
+async function resolverIntermedioAia(url: string): Promise<string | null> {
+  const urls = await leerAiaDelServidor(url);
+  for (const aiaUrl of urls) {
+    try {
+      const r = await fetch(aiaUrl, { signal: AbortSignal.timeout(ESPERA_AIA_MS), redirect: "follow" });
+      if (!r.ok) continue;
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length === 0 || buf.length > MAX_CERT_BYTES) continue;
+      const pem = verificarIntermedioContraRaices(buf);
+      if (pem) return pem;
+    } catch {
+      // probar siguiente URI si existe
+    }
+  }
+  return null;
+}
+
+type RespuestaBcv = { ok: true; texto: string } | { ok: false; error: string; codigo?: string };
+
+function peticionBcv(ca: readonly string[]): Promise<RespuestaBcv> {
   return new Promise((resolver) => {
     const peticion = get(
       URL_BCV,
       {
-        ca: [...rootCertificates, SECTIGO_DV_R36],
+        ca: [...ca],
         headers: { "user-agent": "L2Control/1.0 (sincronizacion de tasa)" },
         timeout: ESPERA_MS,
       },
@@ -133,10 +257,27 @@ function descargarBcv(): Promise<{ ok: true; texto: string } | { ok: false; erro
     );
     peticion.on("timeout", () => {
       peticion.destroy();
-      resolver({ ok: false, error: "BCV no respondió a tiempo." });
+      resolver({ ok: false, error: "BCV no respondió a tiempo.", codigo: "ETIMEDOUT" });
     });
-    peticion.on("error", () => resolver({ ok: false, error: "BCV no se pudo consultar." }));
+    peticion.on("error", (err: NodeJS.ErrnoException) => {
+      const codigo = err.code ?? err.name;
+      resolver({ ok: false, error: codigo ? `BCV no se pudo consultar (${codigo}).` : "BCV no se pudo consultar.", ...(codigo ? { codigo } : {}) });
+    });
   });
+}
+
+/**
+ * Descarga de la web del BCV con sus intermedios conocidos añadidos a las raíces (ver `certificado-bcv.ts`).
+ * La verificación TLS sigue entera: si el BCV renueva con un intermedio nuevo y vuelve a omitirlo,
+ * intenta resolverlo por AIA verificándolo criptográficamente contra las raíces de Node.
+ */
+async function descargarBcv(): Promise<{ ok: true; texto: string } | { ok: false; error: string }> {
+  const primero = await peticionBcv([...rootCertificates, ...INTERMEDIOS_BCV, ...intermediosAia]);
+  if (primero.ok || !primero.codigo || !ERRORES_CADENA_INCOMPLETA.has(primero.codigo)) return primero;
+  const pem = await resolverIntermedioAia(URL_BCV);
+  if (!pem) return primero;
+  if (!intermediosAia.includes(pem)) intermediosAia.push(pem);
+  return peticionBcv([...rootCertificates, ...INTERMEDIOS_BCV, ...intermediosAia]);
 }
 
 export const leerBcv: Lector = async () => {
